@@ -85,11 +85,22 @@ fetchDailyPrices();
 - 트리거 목록에 `pushToGitHub`가 "사용 중지됨"으로 떠 있던 건 별개 현상 — 1회성(`.after(ms)`) 트리거가 한 번 실행되고 나면 정상적으로 표시되는 상태였음(에러 아님)
 - 11/13 건과 달리 수집 자체는 멀쩡하고, **Supabase/GitHub로 밀어넣는 마무리 단계만 쿼터 충돌로 죽는** 패턴
 
-**조치**
-- (진행 중)
+**추가로 밝혀진 진짜 원인 2가지 (2026-12-10)**
+
+1. **주가 API 주소 변경** — 공공데이터포털 `금융위원회_주식시세정보`가 V2로 바뀌면서 예전 주소(`.../service/GetStockSecuritiesInfoService/getStockPriceInfo`)가 `NO_OPENAPI_SERVICE_ERROR`(서비스 없거나 폐기됨)를 돌려줌. 활용신청은 2028-09-09까지 승인 상태 그대로였음. `_fetchPublicOhlc()`가 이 응답을 받으면 로그 없이 빈 배열을 돌려줘서, `dailyUpdatePrices`는 매일 "완료됨"으로 찍히는데 시트엔 12/4 이후 데이터가 한 줄도 안 들어왔음
+2. **공시 중복으로 Supabase 500** — `이벤트DB` 시트에 같은 (종목, 접수번호) 행이 1,146건 중복돼 있었음. 100건씩 upsert할 때 한 묶음 안에 같은 키가 두 번 들어가면 Postgres가 `21000 ON CONFLICT DO UPDATE command cannot affect row a second time`을 내고 그 묶음 전체가 실패. 12/9 기준 175묶음 중 34묶음 실패 → 최신 공시가 안 올라감. `supabasePost`가 응답 코드만 찍고 본문을 안 남겨서 원인이 안 보였음
+
+**조치 (2026-12-10)**
+- `pushPricesToSupabase()`: 종목별 시트 읽기에 쿼터 에러 재시도(3초→6초→9초, 최대 3번) 추가, 그래도 실패하면 예외를 던지지 않고 커서 저장 후 이어달리기
+- `STOCK_PRICE_ENDPOINT`를 `https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V2/getStockPriceInfo_V2`로 교체 → 수동 실행에서 "+ 삼성전자 3일 추가" 확인
+- `_fetchPublicOhlc()`: 응답에 `body`가 없으면 "⚠️ 시세 API 응답 이상" 로그 남기도록 수정
+- `supabasePost()`: 응답 코드 300 이상이면 응답 본문 300자를 로그에 남기도록 수정
+- `pushDisclosuresToSupabase()`: upsert 전에 (stock_name, rcp_no) 기준으로 중복 제거 → 재실행 결과 500 에러 0건, 헬스체크에서 공시 최신 2026-12-09로 정상화
 
 **재발방지**
-- (진행 중) `pushPricesToSupabase` 등 스프레드시트를 반복 호출하는 구간에 "Too many simultaneous invocations" 전용 재시도(지연 후 retry) 로직 추가 예정
+- 외부 API가 에러를 주면 반드시 로그에 남긴다. "조용히 0건"이 이번 6일 지연의 핵심이었음
+- 헬스체크가 이슈를 올리면 `dailyUpdatePrices` 실행 로그에서 "+ 종목 N일 추가" 줄이 실제로 있는지부터 본다. 없으면 트리거가 아니라 데이터 소스 문제일 가능성이 큼
+- `이벤트DB` 시트에 중복이 생기는 경로는 아직 안 찾음. 지금은 저장 직전에 걸러내기만 하는 상태
 
 ---
 
