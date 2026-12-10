@@ -7,6 +7,23 @@
 
 ---
 
+## 2026-07-14 — 주가 업데이트 6일간 정지 (트리거 자폭)
+
+**증상**
+- 주가 차트가 6일째 전일 날짜로 업데이트 안 됨
+
+**원인**
+- `_scheduleAfter('dailyUpdatePrices', 3h)` 호출이, 자기 자신을 이어달리기하려고 만든 임시 트리거가 아니라 **정기 실행용 `dailyUpdatePrices` 트리거 자체를 지우고 덮어쓰는** 효과를 냄. 그 결과 정기 트리거가 사라지면서 다음 날부터 아예 실행이 안 됨
+
+**조치**
+- 이어달리기(재시도)용 함수 이름을 `dailyUpdatePrices`와 분리해 `retryDailyPrices`로 새로 만들고, `_scheduleAfter`가 정기 트리거를 건드리지 않도록 수정
+- `fixDailyTriggers()`로 정기 트리거 재설치
+
+**재발방지**
+- 재시도/이어달리기용 트리거는 정기 실행 함수와 이름을 절대 공유하지 않기
+
+---
+
 ## 2026-11-13 ~ 11-25 — 주가 업데이트 11일간 정지 (DAILY_OHLC_CURSOR 좀비)
 
 **증상**
@@ -52,6 +69,27 @@ fetchDailyPrices();
 - `dailyUpdatePrices`의 가드 로직 수정: "트리거가 존재하는가"가 아니라 **비활성화 여부까지 확인**하도록 변경
 - 트리거 없이 커서만 남아있으면 "좀비 상태"로 간주하고 **자동으로 커서를 지우고 재시작**하도록 수정 (영구 대기 대신 자가 복구)
 - `prices` / `disclosures` / `news` 세 테이블의 최신 데이터 날짜를 매일 점검해서, 기대 범위보다 오래됐으면 GitHub 이슈를 자동 생성하는 헬스체크 워크플로 추가 (`.github/workflows/data-health-check.yml`) — 이번처럼 "조용히 멈춰있는" 상태를 11일씩 방치하지 않기 위함
+
+---
+
+## 2026-12-06 ~ 12-09 — 주가·공시 Supabase 반영 지연 (Spreadsheets 동시 실행 쿼터)
+
+**증상**
+- `dailyUpdatePrices`/`fetchDailyPrices`는 매일 정상 완료("완료됨")되는데, 그 뒤 Supabase·GitHub에 실제로 반영하는 마무리 단계가 간헐적으로 실패
+- 12/6 `pushToGitHub` 실패, 12/8 `pushPricesToSupabase` 실패, 12/9 `_finishPriceUpdate` 실패 — 날마다 다른 지점에서 끊김
+- 자동 헬스체크가 12/9 기준 prices/disclosures 6일 지연으로 이슈 자동 생성
+
+**원인**
+- 12/9 실제 에러: `Exception: Too many simultaneous invocations: Spreadsheets at pushPricesToSupabase`
+- `pushPricesToSupabase()`가 348종목을 순회하며 스프레드시트에 접근하는 도중, 다른 트리거 실행과 동시에 겹쳐서 Apps Script의 "동시 실행" 쿼터에 걸림. 42/348종목까지는 정상 저장되다가 끊기는 등, 매번 끊기는 지점이 다른 것도 동시성 충돌이라는 설명과 일치
+- 트리거 목록에 `pushToGitHub`가 "사용 중지됨"으로 떠 있던 건 별개 현상 — 1회성(`.after(ms)`) 트리거가 한 번 실행되고 나면 정상적으로 표시되는 상태였음(에러 아님)
+- 11/13 건과 달리 수집 자체는 멀쩡하고, **Supabase/GitHub로 밀어넣는 마무리 단계만 쿼터 충돌로 죽는** 패턴
+
+**조치**
+- (진행 중)
+
+**재발방지**
+- (진행 중) `pushPricesToSupabase` 등 스프레드시트를 반복 호출하는 구간에 "Too many simultaneous invocations" 전용 재시도(지연 후 retry) 로직 추가 예정
 
 ---
 
