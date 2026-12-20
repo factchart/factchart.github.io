@@ -71,6 +71,20 @@ jobs:
           check_table "disclosures" "date" 4 "공시(disclosures)"
           check_table "news" "published_at" 2 "뉴스(news)"
 
+          # 웹·앱이 쓰는 공개(anon) 키로도 읽히는지 확인. service 키는 RLS를 무시해서 이 문제를 못 잡음
+          anon_key=$(curl -s https://raw.githubusercontent.com/${{ github.repository }}/main/app.js | grep -oE "SUPABASE_KEY = '[^']+'" | head -1 | sed -E "s/SUPABASE_KEY = '([^']+)'/\1/")
+          for t in prices disclosures news; do
+            code=$(curl -s -o /tmp/anon.json -w "%{http_code}" "$SUPABASE_URL/rest/v1/$t?select=*&limit=1" \
+              -H "apikey: $anon_key" -H "Authorization: Bearer $anon_key")
+            rows=$(jq 'if type=="array" then length else -1 end' /tmp/anon.json 2>/dev/null || echo -1)
+            if [ "$code" != "200" ] || [ "$rows" -lt 1 ]; then
+              report="${report}- **${t} 공개 키 읽기**: 실패 (HTTP ${code}, 응답: $(head -c 150 /tmp/anon.json)) ⚠️\n"
+              stale=1
+            else
+              report="${report}- **${t} 공개 키 읽기**: 정상\n"
+            fi
+          done
+
           echo -e "$report"
           {
             echo "report<<EOF"
